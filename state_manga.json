@@ -1231,7 +1231,7 @@
  "watch": {
   "198260": {
    "since": "2026-11-23T03:10:52.751646+00:00",
-   "tries": 83,
+   "tries": 84,
    "row": {
     "id": "198260",
     "type": "Manga",
@@ -1242,6 +1242,6 @@
  },
  "failures": 0,
  "alerted": false,
- "last_run": "2026-12-25T08:09:59+00:00",
+ "last_run": "2026-12-25T15:43:29+00:00",
  "watch_alerted": false
 }
