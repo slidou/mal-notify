@@ -15,29 +15,31 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      MAL_NOTIFY_STATE_REF: ${{ github.ref }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+      - name: Préparer Git pour sauvegarder l’état
+        run: |
+          git config user.name "mal-notify-bot"
+          git config user.email "actions@users.noreply.github.com"
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - name: Run offline tests
+        id: offline_tests
+        run: python -m unittest discover -s tests -v
       - run: python mal_notify.py
         env:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
       - run: python manga_notify.py
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.offline_tests.outcome == 'success' }}
         env:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
           WEBHOOK_MANGA_URL: ${{ secrets.WEBHOOK_MANGA_URL }}
-      - name: Sauvegarder l'état
-        if: always()          # préserver la progression même si une étape échoue
-        run: |
-          git config user.name  "mal-notify-bot"
-          git config user.email "actions@users.noreply.github.com"
-          git add state*.json
-          if git diff --cached --quiet; then
-            echo "rien à sauvegarder"
-          else
-            git commit -m "state update"
-            git push origin HEAD:${{ github.ref_name }}
-          fi
+      - name: Sauvegarder l’état
+        if: ${{ always() && steps.offline_tests.outcome == 'success' }}
+        run: python notify_common.py

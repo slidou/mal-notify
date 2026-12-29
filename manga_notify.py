@@ -19,6 +19,8 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
+from notify_common import atomic_save, deliver_embed, publish_state
+
 # ------------------------------------------------------------------ réglages
 MANGA_PAGE = "https://myanimelist.net/manga.php?o=9&c%5B0%5D=a&c%5B1%5D=b&c%5B2%5D=c&cv=3&w=1"
 MANGA_BASE = "https://myanimelist.net/manga/"
@@ -56,7 +58,7 @@ def load_state():
 
 def save_state(state):
     state["last_run"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    STATE_FILE.write_text(json.dumps(state, indent=1))
+    atomic_save(STATE_FILE, state)
 
 # ------------------------------------------------------------------ réseau
 def _fetch_cffi(url):
@@ -210,27 +212,24 @@ def fetch_entry(mal_id):
         text, code = get_page(f"{MANGA_BASE}{mal_id}")
     except Exception as exc:
         return "error", {"error": f"{type(exc).__name__}: {exc}"}
+    if code == 404:
+        return "missing", {}
+    if code != 200:
+        return "error", {"error": f"HTTP {code}"}
     low = text.lower()
-    if code == 404 or "no such entry" in low or 'class="badresult"' in low:
+    if "no such entry" in low or 'class="badresult"' in low:
         return "missing", {}
     hint = next((h for h in PENDING_HINTS if h in low), None)
     if hint:
         return "pending", {"hint": hint}
-    return "approved", parse_details(text, mal_id)
+    details = parse_details(text, mal_id)
+    if not details["title"]:
+        return "error", {"error": "Entry title missing"}
+    return "approved", details
 
 # ------------------------------------------------------------------ discord
 def send_embed(embed):
-    for _ in range(3):
-        try:
-            r = requests.post(WEBHOOK, json={"embeds": [embed]}, timeout=15)
-        except Exception:
-            time.sleep(2)
-            continue
-        if r.status_code in (200, 204):
-            return True
-        time.sleep(float(r.json().get("retry_after", 2)) if r.status_code == 429 else 2)
-    print(f"!! échec d'envoi Discord : {embed.get('title')}")
-    return False
+    return deliver_embed(requests, WEBHOOK, embed, time.sleep)
 
 def announce(det, row=None):
     row = row or {}
@@ -281,11 +280,11 @@ def main():
         state["failures"] = state.get("failures", 0) + 1
         print(f"échec de lecture de MAL ({state['failures']} d'affilée) : {exc}")
         if state["failures"] >= ALERT_AFTER and not state.get("alerted"):
-            send_embed({"title": "⚠️ mal-notify (manga) n'arrive plus à lire MAL",
+            delivered = send_embed({"title": "⚠️ mal-notify (manga) n'arrive plus à lire MAL",
                         "description": f"{state['failures']} tentatives ratées d'affilée. "
                                        "Vérifie les logs dans l'onglet Actions du repo.",
                         "color": 0xE67E22})
-            state["alerted"] = True
+            state["alerted"] = delivered is not False
         save_state(state)
         return
 
@@ -310,7 +309,7 @@ def main():
             age = (now - datetime.fromisoformat(info["since"])).days
         except Exception:
             age = 999
-        if age > WATCH_TTL_DAYS:
+        if age > WATCH_TTL_DAYS and not info.get("delivery_uncertain"):
             print(f"#{mal_id} jamais validée depuis {age} j -> abandon")
             del watch[mal_id]
             notified.add(mal_id)
@@ -323,14 +322,17 @@ def main():
         watch.setdefault(mal_id, {"since": now.isoformat(), "tries": 0,
                                   "row": infos.get(mal_id) or {}})
 
+    state["notified"] = sorted(notified, key=int)[-2000:]
+    save_state(state)
+
     # 5) file anormalement grande ? -------------------------------------------
     if len(watch) > WATCH_ALERT_SIZE and not state.get("watch_alerted"):
-        send_embed({"title": "⚠️ mal-notify (manga) : file d'attente suspicieusement grande",
+        delivered = send_embed({"title": "⚠️ mal-notify (manga) : file d'attente suspicieusement grande",
                     "description": f"{len(watch)} entrées en file. C'est peut-être "
                                    "normal (beaucoup de soumissions en attente côté "
                                    "MAL), mais vérifie les logs au cas où.",
                     "color": 0xE67E22})
-        state["watch_alerted"] = True
+        state["watch_alerted"] = delivered is not False
     elif len(watch) < 100:
         state["watch_alerted"] = False
 
@@ -338,28 +340,40 @@ def main():
 
     # 6) examen : nouveaux IDs d'abord, puis ROTATION ÉQUITABLE de la file ----
     fresh_set = set(fresh)
-    rotation = sorted((i for i in watch if i not in fresh_set),
+    rotation = sorted((i for i in watch if i not in fresh_set and not watch[i].get("delivery_uncertain")),
                       key=lambda i: (watch[i].get("tries", 0),
                                      watch[i].get("since", "")))[:WATCH_ROTATION]
     queue = list(dict.fromkeys(list(reversed(fresh)) + rotation))
+    uncertain = [i for i, item in watch.items() if item.get("delivery_uncertain")]
+    if uncertain:
+        print(f"Envois Discord incertains : {', '.join(uncertain)}. Vérifier le salon avant toute relance.")
 
     fetches = sent = 0
     for mal_id in queue:
         if fetches >= MAX_FETCHES or sent >= MAX_NOTIFS:
             break
-        if mal_id in notified:            # déjà traité plus haut dans ce run
+        if mal_id in notified or watch.get(mal_id, {}).get("delivery_uncertain"):            # déjà traité plus haut dans ce run
             continue
         fetches += 1
         time.sleep(1.4)
         row = infos.get(mal_id) or watch.get(mal_id, {}).get("row") or {}
         classe, det = fetch_entry(mal_id)
         if classe == "approved":
-            if announce(det, row):
+            # La réservation doit survivre à la disparition du runner.
+            watch[mal_id]["delivery_uncertain"] = True
+            save_state(state)
+            publish_state(STATE_FILE)
+            delivered = announce(det, row)
+            if delivered is True:
                 notified.add(mal_id)
                 watch.pop(mal_id, None)
                 sent += 1
                 state["notified"] = sorted(notified, key=int)[-2000:]
                 save_state(state)         # progression préservée si crash
+            elif delivered is False:
+                watch[mal_id].pop("delivery_uncertain", None)
+                watch[mal_id]["tries"] += 1
+                save_state(state)
         else:
             info = watch.setdefault(mal_id, {"since": now.isoformat(),
                                              "tries": 0, "row": row})
