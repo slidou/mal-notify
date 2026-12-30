@@ -745,9 +745,20 @@
   "66003",
   "66004"
  ],
- "watch": {},
+ "watch": {
+  "66010": {
+   "since": "2026-12-30T08:01:34.328320+00:00",
+   "tries": 0,
+   "row": {
+    "id": "66010",
+    "type": "TV Special",
+    "eps": "3"
+   },
+   "delivery_uncertain": true
+  }
+ },
  "failures": 0,
  "alerted": false,
- "last_run": "2026-12-30T01:16:44+00:00",
+ "last_run": "2026-12-30T08:01:36+00:00",
  "watch_alerted": false
 }
