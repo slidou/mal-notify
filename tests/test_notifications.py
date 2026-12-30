@@ -147,9 +147,10 @@ class CheckpointTests(unittest.TestCase):
                 def checkpoint(file):
                     nonlocal remote_state
                     remote_state = file.read_bytes()
-                    self.assertTrue(json.loads(remote_state)["watch"]["11"]["delivery_uncertain"])
+                    self.assertIn("11", json.loads(remote_state)["watch"])
 
                 def lose_runner(*args):
+                    self.assertTrue(json.loads(remote_state)["watch"]["11"]["delivery_uncertain"])
                     raise RuntimeError("runner lost after delivery")
 
                 approved = ("approved", {"mal_id": "11", "title": "fixture"})
@@ -175,3 +176,79 @@ class CheckpointTests(unittest.TestCase):
                     checkout.write_bytes(remote_state)
                     module.main()
                     post.assert_called_once()
+
+
+class CompletenessTests(unittest.TestCase):
+    def run_fixture(self, name, initial, window, result=True):
+        module=load_module(name)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"state.json"
+            path.write_text(json.dumps(initial))
+            snapshots=[]
+            def checkpoint(file):
+                snapshots.append(json.loads(file.read_text()))
+            def fetch(mal_id):
+                return ("approved", {"mal_id":mal_id,"title":"fixture"})
+            with (patch.dict(os.environ, {"MAL_NOTIFY_STATE_REF":""}),
+                  patch.object(module,"STATE_FILE",path),
+                  patch.object(module,"scrape_window",return_value=(window,{})),
+                  patch.object(module.time,"sleep"),
+                  patch.object(module,"fetch_entry",side_effect=fetch) as check,
+                  patch.object(module,"publish_state",side_effect=checkpoint),
+                  patch.object(module,"announce",return_value=result) as post):
+                module.main()
+                return json.loads(path.read_text()), snapshots, [c.args[0] for c in check.call_args_list], post.call_count
+
+    def test_old_pending_still_notifiable_outside_window(self):
+        for name in MODULES:
+            with self.subTest(name=name):
+                state={"notified":[str(i) for i in range(1,11)],
+                       "watch":{"9000":{"since":"2020-01-01T00:00:00+00:00","tries":100}},
+                       "failures":0,"alerted":False}
+                final, snapshots, checked, sent=self.run_fixture(name,state,state["notified"])
+                self.assertEqual(checked,["9000"])
+                self.assertEqual(sent,1)
+                self.assertIn("9000",final["notified"])
+                self.assertNotIn("9000",final["watch"])
+                self.assertTrue(snapshots[0]["watch"]["9000"]["delivery_uncertain"])
+                self.assertIn("9000", snapshots[-1]["notified"])
+
+    def test_known_ids_not_truncated(self):
+        for name in MODULES:
+            with self.subTest(name=name):
+                ids=[str(i) for i in range(1,2201)]
+                final, _, _, sent=self.run_fixture(name,{"notified":ids,"watch":{},"failures":0,"alerted":False},ids[:20])
+                self.assertEqual(final["notified"],ids)
+                self.assertEqual(sent,0)
+
+    def test_fresh_checkpoint_and_old_queue_fairness(self):
+        for name in MODULES:
+            with self.subTest(name=name):
+                known=[str(i) for i in range(1,11)]
+                new=[str(i) for i in range(100,140)]
+                state={"notified":known,"watch":{"9000":{"since":"2026-01-01T00:00:00+00:00","tries":40}},"failures":0,"alerted":False}
+                final, snapshots, checked, sent=self.run_fixture(name,state,new+known)
+                self.assertEqual(checked[0],"9000")
+                self.assertEqual(sent,10)
+                self.assertTrue(set(new).issubset(snapshots[0]["watch"]))
+                self.assertTrue(set(new).issubset(set(final["notified"])|set(final["watch"])))
+                self.assertNotIn("9000",final["watch"])
+
+
+    def test_long_wait_takes_priority_over_fewer_attempts(self):
+        for name in MODULES:
+            with self.subTest(name=name):
+                known = [str(i) for i in range(1, 11)]
+                new = [str(i) for i in range(100, 140)]
+                old = {
+                    str(i): {"since": "2021-01-01T00:00:00+00:00", "tries": 1,
+                             "last_checked_at": "2026-12-29T00:00:00+00:00"}
+                    for i in range(200, 220)
+                }
+                old["9000"] = {"since": "2020-01-01T00:00:00+00:00", "tries": 500}
+                state = {"notified": known, "watch": old, "failures": 0, "alerted": False}
+                final, _, checked, _ = self.run_fixture(name, state, new + known, result=False)
+                self.assertEqual(checked[:2], ["9000", new[-1]])
+                self.assertEqual(len(checked), 20)
+                self.assertEqual(final["watch"]["9000"]["tries"], 501)
+                self.assertIn("last_checked_at", final["watch"]["9000"])

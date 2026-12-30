@@ -38,7 +38,6 @@ SHOW_OFFSETS = [0, 40, 80, 120, 160]     # 5 pages -> ~200 dernières entrées
 MAX_NOTIFS = 10        # embeds max envoyés par run
 MAX_FETCHES = 20       # fiches MAL max consultées par run
 WATCH_ROTATION = 12    # entrées de file re-vérifiées par run (équitablement)
-WATCH_TTL_DAYS = 120   # abandon des entrées jamais validées
 WATCH_ALERT_SIZE = 150 # alerte Discord si la file dépasse cette taille
 ALERT_AFTER = 20       # runs d'affilée sans lecture de MAL avant alerte
 
@@ -304,16 +303,7 @@ def main():
         print(f"initialisé silencieusement sur {len(window)} entrées")
         return
 
-    # 3) purge : entrées en attente depuis trop longtemps --------------------
-    for mal_id, info in list(watch.items()):
-        try:
-            age = (now - datetime.fromisoformat(info["since"])).days
-        except Exception:
-            age = 999
-        if age > WATCH_TTL_DAYS and not info.get("delivery_uncertain"):
-            print(f"#{mal_id} jamais validée depuis {age} j -> abandon")
-            del watch[mal_id]
-            notified.add(mal_id)
+    # 3) Conserver les fiches en attente, même anciennes.
 
     # 4) nouveaux IDs de la fenêtre -------------------------------------------
     fresh = [i for i in window if i not in notified and i not in watch]
@@ -325,8 +315,10 @@ def main():
         watch.setdefault(mal_id, {"since": now.isoformat(), "tries": 0,
                                   "row": infos.get(mal_id) or {}})
 
-    state["notified"] = sorted(notified, key=int)[-2000:]
+    state["notified"] = sorted(notified, key=int)
     save_state(state)
+    if fresh:
+        publish_state(STATE_FILE)  # La file survit à la perte du runner.
 
     # 5) file anormalement grande ? -------------------------------------------
     if len(watch) > WATCH_ALERT_SIZE and not state.get("watch_alerted"):
@@ -346,9 +338,16 @@ def main():
     #    famine derrière les entrées anciennes)
     fresh_set = set(fresh)
     rotation = sorted((i for i in watch if i not in fresh_set and not watch[i].get("delivery_uncertain")),
-                      key=lambda i: (watch[i].get("tries", 0),
+                      key=lambda i: (watch[i].get("last_checked_at") or watch[i].get("since", ""),
                                      watch[i].get("since", "")))[:WATCH_ROTATION]
-    queue = list(dict.fromkeys(list(reversed(fresh)) + rotation))
+    # Alterner anciennes et nouvelles fiches pour éviter la famine.
+    queue = []
+    new_ids = list(reversed(fresh))
+    for i in range(max(len(rotation), len(new_ids))):
+        if i < len(rotation):
+            queue.append(rotation[i])
+        if i < len(new_ids):
+            queue.append(new_ids[i])
     uncertain = [i for i, item in watch.items() if item.get("delivery_uncertain")]
     if uncertain:
         print(f"Envois Discord incertains : {', '.join(uncertain)}. Vérifier le salon avant toute relance.")
@@ -363,6 +362,7 @@ def main():
         time.sleep(1.4)
         row = infos.get(mal_id) or watch.get(mal_id, {}).get("row") or {}
         classe, det = fetch_entry(mal_id)
+        watch[mal_id]["last_checked_at"] = now.isoformat()
         if classe == "approved":
             # La réservation doit survivre à la disparition du runner.
             watch[mal_id]["delivery_uncertain"] = True
@@ -373,12 +373,14 @@ def main():
                 notified.add(mal_id)
                 watch.pop(mal_id, None)
                 sent += 1
-                state["notified"] = sorted(notified, key=int)[-2000:]
+                state["notified"] = sorted(notified, key=int)
                 save_state(state)         # progression préservée si crash
+                publish_state(STATE_FILE)  # Confirmer sans attendre la fin du run.
             elif delivered is False:
                 watch[mal_id].pop("delivery_uncertain", None)
                 watch[mal_id]["tries"] += 1
                 save_state(state)
+                publish_state(STATE_FILE)
         else:
             info = watch.setdefault(mal_id, {"since": now.isoformat(),
                                              "tries": 0, "row": row})
@@ -395,7 +397,7 @@ def main():
                       f"{info['tries']} vérifications — vérifie la page à la main")
 
     # 7) sauvegarde finale ------------------------------------------------------
-    state["notified"] = sorted(notified, key=int)[-2000:]
+    state["notified"] = sorted(notified, key=int)
     state["watch"] = watch
     save_state(state)
     print(f"terminé : {sent} notification(s) envoyée(s), {len(watch)} en file")
