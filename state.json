@@ -746,9 +746,20 @@
   "66004",
   "66010"
  ],
- "watch": {},
+ "watch": {
+  "66019": {
+   "since": "2026-12-30T15:58:52.623999+00:00",
+   "tries": 0,
+   "row": {
+    "id": "66019",
+    "type": "ONA",
+    "eps": "15"
+   },
+   "delivery_uncertain": true
+  }
+ },
  "failures": 0,
  "alerted": false,
- "last_run": "2026-12-30T08:01:37+00:00",
+ "last_run": "2026-12-30T15:58:54+00:00",
  "watch_alerted": false
 }
