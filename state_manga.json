@@ -1277,10 +1277,31 @@
     "ch": "?",
     "vol": "?"
    }
+  },
+  "199058": {
+   "since": "2026-12-30T08:01:45.549441+00:00",
+   "tries": 0,
+   "row": {
+    "id": "199058",
+    "type": "Manga",
+    "ch": "?",
+    "vol": "?"
+   }
+  },
+  "198754": {
+   "since": "2026-12-30T08:01:45.549441+00:00",
+   "tries": 0,
+   "row": {
+    "id": "198754",
+    "type": "One-shot",
+    "ch": "?",
+    "vol": "?"
+   },
+   "delivery_uncertain": true
   }
  },
  "failures": 0,
  "alerted": false,
- "last_run": "2026-12-30T01:17:04+00:00",
+ "last_run": "2026-12-30T08:01:47+00:00",
  "watch_alerted": false
 }
