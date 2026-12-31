@@ -760,11 +760,13 @@
    "tries": 0,
    "row": {
     "id": "66036"
-   }
+   },
+   "last_checked_at": "2026-12-31T17:31:47.064952+00:00",
+   "delivery_uncertain": true
   }
  },
  "failures": 0,
  "alerted": false,
- "last_run": "2026-12-31T17:31:51+00:00",
+ "last_run": "2026-12-31T17:31:54+00:00",
  "watch_alerted": false
 }
