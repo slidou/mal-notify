@@ -1304,7 +1304,9 @@
     "type": "Manga",
     "ch": "?",
     "vol": "?"
-   }
+   },
+   "last_checked_at": "2026-12-31T17:32:04.670409+00:00",
+   "delivery_uncertain": true
   },
   "199075": {
    "since": "2026-12-31T09:42:51.879350+00:00",
@@ -1329,6 +1331,6 @@
  },
  "failures": 0,
  "alerted": false,
- "last_run": "2026-12-31T17:32:20+00:00",
+ "last_run": "2026-12-31T17:32:23+00:00",
  "watch_alerted": false
 }
